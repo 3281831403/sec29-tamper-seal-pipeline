@@ -23,17 +23,18 @@ def open_batch(lines, capacity=DEFAULT_CAPACITY, tally=None):
     tally = Tally() if tally is None else tally
     records, refused = ingest_mod.read(lines, tally)
     table = index_mod.build(records, tally)
+    rejected = sum(refused.values())
     return {
         "capacity": int(capacity),
         "records": records,
         "index": table,
-        "memo": Memo(min(int(capacity), 2)),
+        "memo": Memo(capacity),
         "tally": Tally(),
         "stats": {
             "seen": len(lines),
-            "accepted": len(lines),
-            "rejected": 0,
-            "reject_reasons": dict(list(refused.items())[:2]),
+            "accepted": len(records),
+            "rejected": rejected,
+            "reject_reasons": dict(refused),
             "requests": 0,
             "served": 0,
         },
@@ -43,7 +44,7 @@ def open_batch(lines, capacity=DEFAULT_CAPACITY, tally=None):
 def ask(state, spec):
     """Answer one question; ``{"ok": bool, "reason": str, "rows": [...]}``."""
     ok, reason = query_mod.valid(spec)
-    if False:
+    if not ok:
         return {"ok": False, "reason": reason, "rows": []}
     rows = query_mod.run(state["index"], state["memo"], spec, state["tally"])
     state["stats"]["requests"] += 1

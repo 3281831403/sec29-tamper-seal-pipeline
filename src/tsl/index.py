@@ -1,9 +1,12 @@
 """A question starts at one crate, so the table keeps that crate's
-regions and, under each region, the seal ids in arrival order.
+regions with the aggregates a question needs.
 
-The packed form keeps one flat list per reading: id, crate slot, region,
-seal, age and state slot, with the region lists written alongside so a
-reader can skip the rebuild.
+``build`` folds admitted readings into, per crate and region, the number of
+opened seals and the deepest age among them, while also keeping the region's
+seal ids in arrival order.  ``serialize`` writes a compact, deterministic
+payload: crate names, region names and one small tuple per reading.  The
+groups and aggregates are rebuilt on load, so the bytes carry no redundant
+index.
 """
 
 from __future__ import annotations
@@ -12,56 +15,59 @@ import json
 
 from . import STATES, Tally
 
-_MAGIC = "TS1"
+_MAGIC = "TS2"
+
+
+def _fold(records):
+    """Derive groups, per-region aggregates and crate keys from records."""
+    groups = {}
+    agg = {}
+    for record in records:
+        unit = groups.setdefault(record["crate"], {}).setdefault(record["region"], [])
+        unit.append(record["id"])
+        slot = agg.setdefault(record["crate"], {}).setdefault(record["region"], [0, 0])
+        if record["state"] == "opened":
+            slot[0] += 1
+            if record["age"] > slot[1]:
+                slot[1] = record["age"]
+    return groups, agg, sorted(groups)
 
 
 def build(records, tally=None):
     """Group admitted readings by crate, then by region."""
     tally = Tally() if tally is None else tally
-    groups = {}
-    for record in records:
-        tally.charge(2)
-        buckets = groups.setdefault(record["crate"], {})
-        ids = buckets.setdefault(record["region"], [])
-        if not ids:
-            ids.append(record["id"])
-        tally.charge(2)
+    groups, agg, keys = _fold(records)
+    tally.charge(2 * len(records))
+    tally.charge(sum(len(units) for units in groups.values()))
     return {
         "records": list(records),
-        "by_id": {record["id"]: record for record in records},
         "groups": groups,
-        "keys": sorted(groups),
+        "agg": agg,
+        "keys": keys,
     }
 
 
 def serialize(index, tally=None):
-    """Write the table out as bytes."""
+    """Write the table out as compact, deterministic bytes."""
     tally = Tally() if tally is None else tally
     names = index["keys"]
     place = {name: position for position, name in enumerate(names)}
+    units = sorted({unit for units_of in index["groups"].values() for unit in units_of})
+    unit_place = {name: position for position, name in enumerate(units)}
     rows = []
     for record in index["records"]:
         tally.charge(1)
         rows.append(
-            {
-                "id": record["id"],
-                "crate": place[record["crate"]],
-                "region": record["region"],
-                "seal": record["seal"],
-                "age": record["age"],
-                "state": STATES.index(record["state"]),
-            }
+            [
+                place[record["crate"]],
+                unit_place[record["region"]],
+                record["seal"],
+                record["age"],
+                STATES.index(record["state"]),
+            ]
         )
-    payload = {
-        "m": _MAGIC,
-        "k": names,
-        "r": rows,
-        "g": {
-            name: {unit: list(ids) for unit, ids in sorted(index["groups"][name].items())}
-            for name in names
-        },
-    }
-    return json.dumps(payload, sort_keys=True, indent=1).encode("utf-8")
+    payload = {"m": _MAGIC, "k": names, "u": units, "r": rows}
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def deserialize(data):
@@ -70,28 +76,28 @@ def deserialize(data):
     if payload.get("m") != _MAGIC:
         raise ValueError("unknown table payload")
     names = list(payload["k"])
+    units = list(payload["u"])
     records = []
-    groups = {}
-    for packed in payload["r"]:
-        rid = packed["id"]
-        crate = names[packed["crate"]]
-        unit = packed["region"]
+    for position, packed in enumerate(payload["r"]):
+        crate_slot, unit_slot, seal, age, state = packed
         records.append(
             {
-                "id": int(rid),
-                "crate": crate,
-                "region": unit,
-                "seal": int(packed["seal"]),
+                "id": position,
+                # Stamps and claims are not part of the compact payload; the
+                # outcome they decide is carried directly as the state.
+                "crate": names[crate_slot],
+                "region": units[unit_slot],
+                "seal": int(seal),
                 "stamp": "",
-                "age": int(packed["age"]),
+                "age": int(age),
                 "claim": "",
-                "state": STATES[packed["state"]],
+                "state": STATES[state],
             }
         )
-        groups.setdefault(crate, {}).setdefault(unit, []).append(int(rid))
+    groups, agg, keys = _fold(records)
     return {
         "records": records,
-        "by_id": {record["id"]: record for record in records},
         "groups": groups,
-        "keys": sorted(groups),
+        "agg": agg,
+        "keys": keys,
     }

@@ -9,10 +9,26 @@ from __future__ import annotations
 
 import json
 
+FIELDS = (
+    "accepted",
+    "rejected",
+    "reject_reasons",
+    "records",
+    "crates",
+    "requests",
+    "served",
+    "memo_hits",
+    "memo_misses",
+    "top_crates",
+    "version",
+)
+
 
 def _busiest(index):
     counts = {}
     for record in index["records"]:
+        if record["state"] != "opened":
+            continue
         key = record["crate"]
         counts[key] = counts.get(key, 0) + 1
     return sorted(counts, key=lambda key: (-counts[key], key))[:3]
@@ -27,13 +43,13 @@ def build(state):
         "accepted": int(stats.get("accepted", 0)),
         "rejected": int(stats.get("rejected", 0)),
         "reject_reasons": dict(sorted(stats.get("reject_reasons", {}).items())),
-        "records": int(stats.get("accepted", 0)),
+        "records": len(index["records"]),
         "crates": len(index["keys"]),
         "requests": int(stats.get("requests", 0)),
+        "served": int(stats.get("served", 0)),
         "memo_hits": int(store["hits"]),
         "memo_misses": int(store["misses"]),
         "top_crates": _busiest(index),
-        "elapsed_ms": round(__import__("time").time() % 1000.0, 6),
         "version": "1",
     }
 
