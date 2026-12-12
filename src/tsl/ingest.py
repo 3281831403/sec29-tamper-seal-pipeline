@@ -38,7 +38,7 @@ def read(lines, tally=None):
         refused[code] = refused.get(code, 0) + 1
 
     for line in lines:
-        tally.charge(2)
+        tally.charge(1)
         parts = line.strip().split("/")
         if len(parts) != 6:
             refuse("bad_shape")
@@ -46,6 +46,9 @@ def read(lines, tally=None):
         crate, region, seal_text, stamp, age_text, claim = parts
         if not _CRATE.match(crate):
             refuse("bad_crate")
+            continue
+        if not _REGION.match(region):
+            refuse("bad_region")
             continue
         if not _DEC.match(seal_text):
             refuse("bad_seal")
@@ -67,8 +70,9 @@ def read(lines, tally=None):
         if claim not in CLAIMS:
             refuse("bad_claim")
             continue
-        state = claim
-        tally.charge(3)
+        # The claim is advisory: the factory stamp decides the state.
+        state = "intact" if stamp == honest(crate, region, seal) else "opened"
+        tally.charge(2)
         records.append(
             {
                 "id": len(records),
